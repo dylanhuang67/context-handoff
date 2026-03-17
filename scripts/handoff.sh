@@ -1,19 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-VERSION="1.0.0"
+VERSION="1.2.0"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # --- Default handoff directory ---
 default_dir() {
-  if [[ -d "$HOME/.config/alma" ]]; then
-    echo "$HOME/.config/alma/memory/handoffs"
-  else
-    echo ".handoffs"
-  fi
+  echo ".handoffs"
 }
 
-HANDOFF_DIR=""
+: "${HANDOFF_DIR:=}"
 now_ts() { date "+%Y-%m-%d %H:%M"; }
 now_id() { date "+%Y%m%d-%H%M"; }
 
@@ -21,6 +17,68 @@ resolve_dir() {
   local d="${HANDOFF_DIR:-$(default_dir)}"
   mkdir -p "$d"
   echo "$d"
+}
+
+find_existing_section() {
+  local doc="$1"
+  shift
+
+  local fallback="$1"
+  local header
+  for header in "$@"; do
+    if printf '%s\n' "$doc" | grep -Fqx "$header"; then
+      printf '%s\n' "$header"
+      return 0
+    fi
+  done
+
+  printf '%s\n' "$fallback"
+}
+
+remove_section_placeholders() {
+  local doc="$1" header="$2"
+
+  printf '%s\n' "$doc" | awk -v hdr="$header" '
+    $0 == hdr { in_sec=1; print; next }
+    /^## / { in_sec=0 }
+    in_sec && ($0 == "- 无" || $0 == "- （无）" || $0 == "无") { next }
+    { print }
+  '
+}
+
+append_bullet_to_section() {
+  local doc="$1" header="$2" item="$3"
+  doc="$(remove_section_placeholders "$doc" "$header")"
+
+  printf '%s\n' "$doc" | awk -v hdr="$header" -v item="$item" '
+    $0 == hdr { in_target=1 }
+    in_target && /^$/ { print "- " item; in_target=0 }
+    { print }
+    END { if (in_target) print "- " item }
+  '
+}
+
+append_numbered_to_section() {
+  local doc="$1" header="$2" item="$3"
+  local next_num
+
+  doc="$(remove_section_placeholders "$doc" "$header")"
+  next_num="$(printf '%s\n' "$doc" | awk -v hdr="$header" '
+    $0 == hdr { in_sec=1; next }
+    /^## / { in_sec=0 }
+    in_sec && match($0, /^[0-9]+\./) {
+      num=substr($0, 1, RLENGTH - 1) + 0
+      if (num > max) max=num
+    }
+    END { print max + 1 }
+  ')"
+
+  printf '%s\n' "$doc" | awk -v hdr="$header" -v item="$item" -v num="$next_num" '
+    $0 == hdr { in_target=1 }
+    in_target && /^$/ { print num ". " item; in_target=0 }
+    { print }
+    END { if (in_target) print num ". " item }
+  '
 }
 
 # ======================== create ========================
@@ -56,7 +114,7 @@ cmd_create() {
 
   # Session ID fallback
   if [[ -z "$session" ]]; then
-    session="${ALMA_THREAD_ID:-${SESSION_ID:-$(uuidgen 2>/dev/null || echo "unknown")}}"
+    session="${SESSION_ID:-$(uuidgen 2>/dev/null || echo "unknown")}"
   fi
 
   local ts
@@ -81,9 +139,9 @@ cmd_create() {
     echo "$status"
     echo ""
 
-    echo "## 架构决策（不可压缩）"
+    echo "## 关键决策"
     if [[ ${#decisions[@]} -eq 0 ]]; then
-      echo "- （无）"
+      echo "- 无"
     else
       for item in "${decisions[@]}"; do
         echo "- $item"
@@ -91,39 +149,25 @@ cmd_create() {
     fi
     echo ""
 
-    echo "## 已完成"
-    if [[ ${#completed[@]} -eq 0 ]]; then
-      echo "- （无）"
+    echo "## 进展"
+    if [[ ${#completed[@]} -eq 0 && ${#failed[@]} -eq 0 && ${#verifications[@]} -eq 0 ]]; then
+      echo "- 无"
     else
       for item in "${completed[@]}"; do
-        echo "- ✅ $item"
+        echo "- ✅ 已完成：$item"
       done
-    fi
-    echo ""
-
-    echo "## 尝试过但失败的方案"
-    if [[ ${#failed[@]} -eq 0 ]]; then
-      echo "无"
-    else
       for item in "${failed[@]}"; do
-        echo "- ❌ $item"
+        echo "- ❌ 放弃：$item"
       done
-    fi
-    echo ""
-
-    echo "## 验证状态"
-    if [[ ${#verifications[@]} -eq 0 ]]; then
-      echo "无"
-    else
       for item in "${verifications[@]}"; do
         echo "- $item"
       done
     fi
     echo ""
 
-    echo "## 关键文件变更"
+    echo "## 关键文件"
     if [[ ${#files[@]} -eq 0 ]]; then
-      echo "- （无）"
+      echo "- 无"
     else
       for item in "${files[@]}"; do
         echo "- $item"
@@ -133,7 +177,7 @@ cmd_create() {
 
     echo "## 关键约束"
     if [[ ${#constraints[@]} -eq 0 ]]; then
-      echo "- （无）"
+      echo "- 无"
     else
       for item in "${constraints[@]}"; do
         echo "- $item"
@@ -141,9 +185,9 @@ cmd_create() {
     fi
     echo ""
 
-    echo "## 待办 & 回滚注意"
+    echo "## 遗留事项"
     if [[ ${#todos[@]} -eq 0 ]]; then
-      echo "无"
+      echo "- 无"
     else
       for item in "${todos[@]}"; do
         echo "- [ ] $item"
@@ -151,9 +195,9 @@ cmd_create() {
     fi
     echo ""
 
-    echo "## 下一步（按顺序执行）"
+    echo "## 下一步"
     if [[ ${#nexts[@]} -eq 0 ]]; then
-      echo "- （无）"
+      echo "- 无"
     else
       local i=1
       for item in "${nexts[@]}"; do
@@ -330,47 +374,41 @@ cmd_edit() {
   fi
   if [[ -n "$task" ]]; then
     # Replace line after "## 当前任务"
-    content="$(echo "$content" | awk -v val="$task" '/^## 当前任务$/{print; getline; print "- " val; next}1')"
+    content="$(printf '%s\n' "$content" | awk -v val="$task" '/^## 当前任务$/{print; getline; print val; next}1')"
   fi
   if [[ -n "$status" ]]; then
-    content="$(echo "$content" | awk -v val="$status" '/^## 当前状态$/{print; getline; print "- " val; next}1')"
+    content="$(printf '%s\n' "$content" | awk -v val="$status" '/^## 当前状态$/{print; getline; print val; next}1')"
   fi
   if [[ -n "$pending" ]]; then
-    content="$(echo "$content" | awk -v val="$pending" '/^## 待确认$/{print; getline; print "- " val; next}1')"
+    content="$(printf '%s\n' "$content" | awk -v val="$pending" '/^## 待确认$/{print; getline; print "- " val; next}1')"
   fi
 
-  # Helper: remove （无） placeholder and append item to a section
-  _append_to_section() {
-    local section_header="$1" item="$2"
-    # Step 1: remove （无） from that section using awk (macOS-safe)
-    content="$(echo "$content" | awk -v hdr="$section_header" '
-      $0 == hdr { in_sec=1; print; next }
-      /^## / { in_sec=0 }
-      in_sec && /^- （无）$/ { next }
-      { print }
-    ')"
-    # Step 2: append item before the next blank line after section header
-    content="$(echo "$content" | awk -v hdr="$section_header" -v item="$item" '
-      $0 == hdr { found=1 }
-      found && /^$/ { print "- " item; found=0 }
-      { print }
-    ')"
-  }
+  local progress_header decisions_header files_header next_header
+  progress_header="$(find_existing_section "$content" "## 进展" "## 已完成")"
+  decisions_header="$(find_existing_section "$content" "## 关键决策" "## 架构决策（不可压缩）")"
+  files_header="$(find_existing_section "$content" "## 关键文件" "## 关键文件变更")"
+  next_header="$(find_existing_section "$content" "## 下一步" "## 下一步（按顺序执行）")"
 
   for item in "${add_completed[@]+"${add_completed[@]}"}"; do
-    [[ -n "$item" ]] && _append_to_section "## 已完成" "$item"
+    if [[ -n "$item" ]]; then
+      if [[ "$progress_header" == "## 进展" ]]; then
+        content="$(append_bullet_to_section "$content" "$progress_header" "✅ 已完成：$item")"
+      else
+        content="$(append_bullet_to_section "$content" "$progress_header" "✅ $item")"
+      fi
+    fi
   done
 
   for item in "${add_decisions[@]+"${add_decisions[@]}"}"; do
-    [[ -n "$item" ]] && _append_to_section "## 关键决策" "$item"
+    [[ -n "$item" ]] && content="$(append_bullet_to_section "$content" "$decisions_header" "$item")"
   done
 
   for item in "${add_files[@]+"${add_files[@]}"}"; do
-    [[ -n "$item" ]] && _append_to_section "## 关键文件" "$item"
+    [[ -n "$item" ]] && content="$(append_bullet_to_section "$content" "$files_header" "$item")"
   done
 
   for item in "${add_nexts[@]+"${add_nexts[@]}"}"; do
-    [[ -n "$item" ]] && _append_to_section "## 下一步" "$item"
+    [[ -n "$item" ]] && content="$(append_numbered_to_section "$content" "$next_header" "$item")"
   done
 
   echo "$content" > "$filepath"
@@ -382,7 +420,7 @@ cmd_edit() {
 # ======================== help ========================
 cmd_help() {
   cat <<'EOF'
-handoff - 上下文交接文档管理工具 v1.0.0
+handoff - 上下文交接文档管理工具 v1.2.0
 
 用法：handoff <command> [options]
 
@@ -399,28 +437,28 @@ create 参数：
   --task <任务>             当前任务（必填）
   --status <状态>           当前状态（必填）
   --completed <事项>        已完成事项（可多次指定，自动加 ✅）
-  --decisions <决策>        架构决策（可多次指定，不可压缩）
+  --decisions <决策>        关键决策（可多次指定，不可压缩）
   --failed <方案>           失败方案及原因（可多次指定，自动加 ❌）
-  --verification <状态>     验证状态（可多次指定，如 "✅ npm test — 42 passed"）
+  --verification <状态>     进展中的验证项（可多次指定，如 "✅ npm test — 42 passed"）
   --constraints <约束>      关键约束（可多次指定）
-  --files <文件>            关键文件变更（可多次指定，格式 "path:line：说明"）
-  --todo <待办>             待办/回滚项（可多次指定）
+  --files <文件>            关键文件（可多次指定，格式 "path:line：说明"）
+  --todo <待办>             遗留事项/回滚项（可多次指定）
   --next <动作>             下一步（可多次指定，自动编号）
   --pending <待确认>        待确认项（默认"无"）
   --session <ID>           Session ID（默认读取环境变量）
-  --dir <目录>             保存目录
+  --dir <目录>             保存目录（默认 .handoffs/，优先于 HANDOFF_DIR 环境变量）
 
 save 参数：
   -f, --file <文件>        从文件读取（不指定则从 stdin）
-  --dir <目录>             保存目录
+  --dir <目录>             保存目录（默认 .handoffs/，优先于 HANDOFF_DIR 环境变量）
 
 list 参数：
   -n, --limit <N>          最近 N 条（默认 10）
-  --dir <目录>             目录
+  --dir <目录>             目录（默认 .handoffs/，优先于 HANDOFF_DIR 环境变量）
 
 show 参数：
   <Handoff-ID>             Handoff ID（如 HO-20260317-1535）
-  --dir <目录>             目录
+  --dir <目录>             目录（默认 .handoffs/，优先于 HANDOFF_DIR 环境变量）
 
 edit 参数：
   <Handoff-ID>             Handoff ID（必填）
@@ -432,11 +470,17 @@ edit 参数：
   --add-completed <事项>   追加已完成事项
   --add-decision <决策>    追加关键决策
   --add-file <文件>        追加关键文件
-  --dir <目录>             目录
+  --dir <目录>             目录（默认 .handoffs/，优先于 HANDOFF_DIR 环境变量）
+
+目录解析优先级：
+  1. --dir
+  2. HANDOFF_DIR 环境变量
+  3. 默认值 => .handoffs
 
 示例：
   handoff create -t "重构登录模块" --task "重构用户认证流程" --status "进行中，已完成 token 验证" \
     --completed "移除旧 session 逻辑" --completed "新增 JWT 验证中间件" \
+    --verification "✅ npm test — 42 passed" \
     --next "实现 refresh token 端点" --files "src/auth/jwt.ts:42：核心验证逻辑"
 
   handoff list -n 5
