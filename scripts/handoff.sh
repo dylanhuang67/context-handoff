@@ -1,10 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-VERSION="1.5.0"
+VERSION="1.6.0"
 
 default_dir() {
-  printf '%s\n' ".handoffs"
+  if [[ -z "${HOME:-}" ]]; then
+    echo "错误：HOME 未设置，无法解析默认 ~/.handoffs；请设置 HANDOFF_DIR 或使用 --dir" >&2
+    exit 1
+  fi
+  printf '%s\n' "$HOME/.handoffs"
 }
 
 : "${HANDOFF_DIR:=}"
@@ -603,7 +607,7 @@ cmd_prompt() {
   if [[ "$inline" -eq 1 ]]; then
     local content
     content="$(cat "$filepath")"
-    printf '%s\n\n' "Read the confirmed handoff below and treat it as the sole context carried over from the previous conversation. Do not ask the user to restate background. First provide a 3-5 bullet recovery preview covering the current task, current status, key files, next step, and whether \"待确认\" is blocking. Ask whether to continue executing. Only after the user agrees should you execute the documented \"下一步\". If \"待确认\" contains a blocking item, ask only that one blocking question."
+    printf '%s\n\n' "Read the handoff below and treat it as the sole context carried over from the previous conversation. Do not ask the user to restate background. First provide a 3-5 bullet recovery preview covering the current task, current status, key files, next step, and whether \"待确认\" is blocking. Ask whether to continue executing. Only after the user agrees should you execute the documented \"下一步\". If \"待确认\" contains a blocking item, ask only that one blocking question."
     printf '%s\n\n' "Path: $filepath"
     printf '```markdown\n%s\n```\n' "$content"
   else
@@ -697,13 +701,13 @@ cmd_edit() {
 # ======================== help ========================
 cmd_help() {
   cat <<'EOF'
-handoff - 上下文交接文档管理工具 v1.5.0
+handoff - 上下文交接文档管理工具 v1.6.0
 
 用法：handoff <command> [options]
 
 命令：
   create    创建新的 Handoff 草稿（仅渲染，不做确认）
-  save      保存已确认的 Handoff 文档（从 stdin 或文件）并更新索引
+  save      保存 Handoff 文档（从 stdin 或文件）并更新索引
   list      列出所有 Handoff 记录
   show      显示指定 Handoff 文档
   resume    输出恢复预览，并询问是否继续执行
@@ -712,7 +716,8 @@ handoff - 上下文交接文档管理工具 v1.5.0
   help      显示帮助信息
 
 注意：
-  确认交互由 agent/宿主 UI 负责。运行 save 前，必须先向用户展示完整草稿并获得明确确认。
+  确认交互由 agent/宿主 UI 负责。自动/手动压缩前的 Handoff 由父 agent 审核 subagent 输出后直接保存；
+  非压缩场景下主动切换会话时，运行 save 前应先向用户展示完整草稿并获得明确确认。
 
 create 参数：
   -t, --topic <主题>        主题（必填）
@@ -732,24 +737,24 @@ create 参数：
 
 save 参数：
   -f, --file <文件>         从文件读取（不指定则从 stdin）
-  --dir <目录>              保存目录（默认 .handoffs/，优先于 HANDOFF_DIR 环境变量）
+  --dir <目录>              保存目录（默认 ~/.handoffs/，优先于 HANDOFF_DIR 环境变量）
 
 list 参数：
   -n, --limit <N>           最近 N 条（默认 10）
-  --dir <目录>              目录（默认 .handoffs/，优先于 HANDOFF_DIR 环境变量）
+  --dir <目录>              目录（默认 ~/.handoffs/，优先于 HANDOFF_DIR 环境变量）
 
 show 参数：
   <Handoff-ID|path|latest>  Handoff ID、完整路径或 latest
-  --dir <目录>              目录（默认 .handoffs/，优先于 HANDOFF_DIR 环境变量）
+  --dir <目录>              目录（默认 ~/.handoffs/，优先于 HANDOFF_DIR 环境变量）
 
 resume 参数：
   <Handoff-ID|path|latest>  Handoff ID、完整路径或 latest
-  --dir <目录>              目录（默认 .handoffs/，优先于 HANDOFF_DIR 环境变量）
+  --dir <目录>              目录（默认 ~/.handoffs/，优先于 HANDOFF_DIR 环境变量）
 
 prompt 参数：
   <Handoff-ID|path|latest>  Handoff ID、完整路径或 latest
   --inline                  内联完整文档，便于直接粘贴到新对话
-  --dir <目录>              目录（默认 .handoffs/，优先于 HANDOFF_DIR 环境变量）
+  --dir <目录>              目录（默认 ~/.handoffs/，优先于 HANDOFF_DIR 环境变量）
 
 edit 参数：
   <Handoff-ID|path|latest>  Handoff ID、完整路径或 latest（必填）
@@ -761,12 +766,12 @@ edit 参数：
   --add-completed <事项>    追加已完成事项
   --add-decision <决策>     追加关键决策
   --add-file <文件>         追加关键文件
-  --dir <目录>              目录（默认 .handoffs/，优先于 HANDOFF_DIR 环境变量）
+  --dir <目录>              目录（默认 ~/.handoffs/，优先于 HANDOFF_DIR 环境变量）
 
 目录解析优先级：
   1. --dir
   2. HANDOFF_DIR 环境变量
-  3. 默认值 => .handoffs
+  3. 默认值 => ~/.handoffs
 
 模板解析优先级：
   1. HANDOFF_TEMPLATE 环境变量

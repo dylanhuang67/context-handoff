@@ -1,11 +1,11 @@
 ---
 name: context-handoff
 description: >
-  Generate a structured Handoff document before context compression, confirm it
-  with the user, persist it, and continue work in a new conversation seeded from
-  that document. Triggers when the context window is near its limit, the user
-  requests a handoff / context switch, or a long-running task needs to move to a
-  new session.
+  Generate a structured Handoff document before context compression by
+  delegating the summary to a subagent, persist it under ~/.handoffs, and recover
+  from that document after compression. Triggers when the context window is near
+  its limit, the user requests compression / handoff / context switch, or a
+  long-running task needs to move to a new session.
 metadata:
   short-description: Context compression with structured handoff
 ---
@@ -13,21 +13,24 @@ metadata:
 # Context Handoff
 
 Generate a structured Handoff document whenever the current session must hand work
-to a fresh conversation, whether because context compression is needed or because
-the user explicitly asks for a handoff.
+to a compressed or fresh conversation, whether because automatic context
+compression is about to happen or because the user explicitly asks for manual
+compression / handoff / context switch.
 
 The Handoff document is the only context allowed to cross the session boundary.
-The new conversation must start from that document, not from compressed fragments
-of the old chat.
+The compressed or new conversation must start from that document, not from
+compressed fragments of the old chat.
 
 ## When to Trigger
 
 - Context window approaching its limit and compression is needed
-- User explicitly asks for "handoff" / "交接" / "compress context" / "context switch"
+- User explicitly asks for "handoff" / "交接" / "compress context" / "压缩上下文" / "context switch"
 - A long task needs to continue in a new thread or session
+- First response after automatic context compression, when a saved handoff should
+  be imported before any other work
 
-Manual invocation and automatic pre-compression handoff follow the exact same
-workflow below.
+Manual compression and automatic pre-compression handoff follow the exact same
+subagent workflow below.
 
 ## Compact Priority
 
@@ -41,12 +44,24 @@ When filling the template, preserve information in this strict priority order:
 
 ## Workflow
 
-### Step 1 — Generate the Handoff Document
+### Step 1 — Start a Handoff Subagent
 
-Review the entire current conversation and fill in **every** field of the canonical
-template at [`templates/handoff.md.tpl`](./templates/handoff.md.tpl). Preserve the
-section names and ordering exactly. All fields must reflect actual conversation
-content — no placeholders.
+Before automatic or manual context compression, start a subagent whose only job
+is to review the entire current conversation and produce one complete Handoff
+document. The subagent must not edit files, continue implementation, run
+unrelated tools, or ask the user questions. It should return:
+
+1. The complete Handoff document using the canonical template at
+   [`templates/handoff.md.tpl`](./templates/handoff.md.tpl)
+2. The proposed save path under `~/.handoffs`
+3. Any uncertainty that must be represented in `待确认`
+
+If the host cannot start subagents, the current agent must generate the document
+itself and state that it used the local fallback.
+
+The document must fill in **every** field of the template. Preserve the section
+names and ordering exactly. All fields must reflect actual conversation content —
+no placeholders.
 
 Reference examples for the fields:
 
@@ -87,15 +102,20 @@ Reference examples for the fields:
 | `下一步` | Numbered, ordered, directly executable steps |
 | `待确认` | "无" if nothing is blocking |
 
-### Step 2 — Human Confirmation (mandatory)
+### Step 2 — Parent Review and Confirmation Policy
 
-After generating the document, **display the full document to the user** and ask:
+The parent agent reviews the subagent result before saving. Fix omissions,
+contradictions, missing line references, vague next steps, or over-compression.
+
+For automatic context compression or user-requested manual compression, save the
+reviewed document immediately. The compression request itself is the gate; do
+not block on a second user confirmation when the purpose is to preserve context
+before compaction.
+
+For voluntary handoff / session switch that is not caused by context compression,
+display the full document to the user and ask:
 
 > "这是本次的 Handoff 文档，请确认内容是否准确，有没有需要补充或修改的？确认后我会保存并切换到新的对话继续。"
-
-The confirmation policy lives in the skill instructions, not in the CLI. The
-agent must always show the full draft and gate persistence on explicit user
-confirmation.
 
 If the host exposes a structured confirmation UI **in the current mode/tool
 context**, such as `request_user_input`, prefer it with these intents:
@@ -109,19 +129,18 @@ their requested edits/additions. If the host does not expose such a UI, or the
 tool exists but is unavailable in the current mode, fall back to the plain-text
 confirmation question above instead of asking the user to change modes.
 
-**Do NOT proceed until the user explicitly confirms.** The user may:
+For this non-compression path, **do NOT proceed until the user explicitly
+confirms.** The user may:
 - Approve → go to Step 3
 - Request edits → revise and re-display for confirmation
 - Request additions → add and re-display for confirmation
 
-This step **cannot be skipped** under any circumstances.
+### Step 3 — Persist the Reviewed Document
 
-### Step 3 — Persist the Confirmed Document
-
-Save the confirmed document to:
+Save the reviewed document to:
 
 ```
-.handoffs/{Handoff_ID}.md
+~/.handoffs/{Handoff_ID}.md
 ```
 
 Create the directory if it does not exist.
@@ -130,20 +149,21 @@ For the bundled CLI, resolve the save directory in this order:
 
 1. `--dir`
 2. `HANDOFF_DIR` environment variable
-3. `.handoffs/`
+3. `~/.handoffs/`
 
-Important: draft generation and confirmed persistence are different steps. Do not
-write the final handoff file before the user confirms. The CLI `save` command
-assumes Step 2 is already complete.
+Important: draft generation and persistence are different steps. In compression
+flows, the parent agent review in Step 2 is enough to persist. In non-compression
+voluntary handoffs, the CLI `save` command assumes explicit user confirmation
+has already happened.
 
 ### Step 4 — Update the Index
 
 Append an entry to the index file (`INDEX.md` in the same directory):
 
 ```markdown
-# Handoff Index
+# Handoff 索引
 
-| Handoff ID | Time | Topic | Session ID |
+| Handoff ID | 时间 | 主题 | Session ID |
 |---|---|---|---|
 | HO-YYYYMMDD-HHMM-xxxxxxxx | YYYY-MM-DD HH:MM | topic | session_id |
 ```
@@ -152,7 +172,7 @@ Append an entry to the index file (`INDEX.md` in the same directory):
 
 After saving, generate a continuation prompt for the new conversation. It must:
 
-1. Point to the confirmed Handoff document path, or inline the full document if
+1. Point to the saved Handoff document path, or inline the full document if
    file access is unavailable
 2. State that the document is the **sole inherited context**
 3. Instruct the next agent to first provide a 3-5 bullet recovery preview
@@ -164,7 +184,7 @@ After saving, generate a continuation prompt for the new conversation. It must:
 Canonical prompt:
 
 ```text
-Read .handoffs/HO-20260317-1535-ab12cd34.md first. Treat it as the sole context carried
+Read ~/.handoffs/HO-20260317-1535-ab12cd34.md first. Treat it as the sole context carried
 over from the previous conversation. Do not ask the user to restate background.
 First provide a 3-5 bullet recovery preview covering the current task, current
 status, key files, next step, and whether "待确认" is blocking. Ask whether to
@@ -173,19 +193,23 @@ continue executing. Only after the user agrees should you execute the documented
 question.
 ```
 
-### Step 6 — Switch to the New Conversation
+### Step 6 — Switch or Recover After Compression
 
 Once the document is saved and the continuation prompt is ready:
 
 1. Stop doing substantive work in the current conversation
-2. Start a new conversation immediately after compression, or instruct the user to
-   start one manually if the host cannot create it programmatically
-3. Use the continuation prompt as the **first message** in the new conversation
-4. In the new conversation, import/read the confirmed Handoff document before any
-   other action, give the recovery preview, and continue only after user consent
+2. Let the host compress the context, start a new conversation immediately after
+   compression, or instruct the user to start one manually if the host cannot do
+   it programmatically
+3. Use the continuation prompt as the **first message** after compression or in
+   the new conversation whenever the host allows it
+4. In the first response after compression, import/read the saved Handoff document
+   before any other action. Prefer the explicit path in the prompt; otherwise use
+   the latest entry in `~/.handoffs`
+5. Give the recovery preview and continue only after user consent
 
-The current conversation ends when the new conversation is ready to continue. Do
-not keep implementing in the old thread after a confirmed handoff.
+The current conversation ends when the compressed/new conversation is ready to
+continue. Do not keep implementing in the old thread after a compression handoff.
 
 ## Important
 
@@ -196,12 +220,16 @@ not keep implementing in the old thread after a confirmed handoff.
 - File references must include specific line numbers / ranges, not just file names.
 - `下一步` must be concrete, ordered, executable steps — never "continue development".
 - Validation entries in `进展` must include the actual command and result — not just "tests passed".
-- The human confirmation step is **non-negotiable**, even if the user previously said "just compress".
+- Automatic and manual compression must spawn a handoff subagent first when the
+  host supports subagents.
+- Human confirmation is mandatory only for voluntary handoff/session switch that
+  is not caused by context compression.
 - Treat structured confirmation as optional host capability; if it is not callable
   right now, use the plain-text confirmation question immediately.
 - Recovery in the next conversation must start with a concise preview; do not jump
   straight into file reads or code changes before the user agrees.
-- Manual handoff and automatic pre-compression handoff must produce the same quality of document.
+- Manual compression and automatic pre-compression handoff must produce the same
+  quality of document.
 - If the environment cannot open a new conversation automatically, the current agent must still output the exact bootstrap prompt for the user to send in the new conversation.
 
 ## Bundled CLI Tool
@@ -214,7 +242,7 @@ document creation and management. Use it to avoid manual file operations.
 ```bash
 HANDOFF="<path-to-skill>/scripts/handoff.sh"
 
-# Generate a draft only; review it with the user before saving
+# Generate a draft only; review it before saving
 $HANDOFF create -t "主题" --task "任务描述" --status "进行中" \
   --completed "事项1" --completed "事项2" \
   --decisions "结论；不选 A，因为..." --verification "✅ npm test — 42 passed" \
@@ -222,15 +250,15 @@ $HANDOFF create -t "主题" --task "任务描述" --status "进行中" \
   --files "src/main.ts:42：入口文件" \
   --next "执行下一步动作" > draft.md
 
-# Save the confirmed document and update the index
-$HANDOFF save -f draft.md --dir .handoffs
+# Save the reviewed document and update the index
+$HANDOFF save -f draft.md
 
 # Preview a saved handoff before resuming work
-$HANDOFF resume latest --dir .handoffs
+$HANDOFF resume latest
 
 # Generate the first message for the new conversation
-$HANDOFF prompt HO-20260317-1535-ab12cd34 --dir .handoffs
-$HANDOFF prompt HO-20260317-1535-ab12cd34 --dir .handoffs --inline > next-session.txt
+$HANDOFF prompt HO-20260317-1535-ab12cd34
+$HANDOFF prompt HO-20260317-1535-ab12cd34 --inline > next-session.txt
 
 # List or inspect handoffs
 $HANDOFF list -n 5

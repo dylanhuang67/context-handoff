@@ -1,8 +1,8 @@
 # Context Handoff
 
 A reusable skill for AI coding agents to prepare a structured handoff before
-context compression or session switching, then continue in a fresh conversation
-seeded from that handoff document.
+context compression or session switching, then continue after compression from
+that handoff document.
 
 ## Use When
 
@@ -13,8 +13,8 @@ seeded from that handoff document.
 
 ## What It Produces
 
-- A confirmed handoff document at `.handoffs/HO-YYYYMMDD-HHMM-xxxxxxxx.md`
-- An index at `.handoffs/INDEX.md`
+- A handoff document at `~/.handoffs/HO-YYYYMMDD-HHMM-xxxxxxxx.md`
+- An index at `~/.handoffs/INDEX.md`
 - A self-contained task snapshot covering current task, status, decisions, progress, files, constraints, open items, next steps, and pending confirmations
 - A standard bootstrap prompt for the next conversation
 
@@ -35,26 +35,28 @@ Read /path/to/context-handoff/SKILL.md and follow it whenever a handoff, context
 
 ## Workflow
 
-1. Generate a draft handoff document from the current conversation.
-2. Show the full draft to the user and wait for explicit confirmation.
-3. Save the confirmed document under `.handoffs/`.
-4. Start a new conversation using the generated bootstrap prompt as the first message.
-5. In the new conversation, read the saved handoff first, show a short recovery preview, and continue only after the user agrees.
+1. Before automatic or manual compression, start a subagent to generate the handoff document from the current conversation.
+2. The parent agent reviews and fixes the subagent output.
+3. Save the reviewed document under `~/.handoffs/`.
+4. After compression, import/read the saved handoff before any other work.
+5. Show a short recovery preview and continue only after the user agrees.
 
 If the host cannot open a new conversation programmatically, the CLI still gives
-you the exact first message that the next conversation should start with.
+you the exact first message that the compressed/new conversation should start with.
 
-If the host exposes a structured confirmation UI, you can present choices such as
-`确认并继续`, `需要修改`, and `需要补充`; otherwise fall back to a plain-text
-confirmation question.
+If the host cannot start subagents, the current agent should generate the handoff
+itself and state that it used the fallback.
 
-Treat structured confirmation as an optional host capability. If the tool exists
-but is unavailable in the current mode, ask the plain-text confirmation question
-immediately instead of blocking on a mode switch.
+For voluntary handoff/session switch that is not caused by context compression,
+show the full draft to the user and wait for explicit confirmation before
+saving. If the host exposes a structured confirmation UI, you can present choices
+such as `确认并继续`, `需要修改`, and `需要补充`; otherwise fall back to a
+plain-text confirmation question.
 
 The CLI does not collect confirmation on your behalf: `create` renders a draft,
-and `save` should be called only after the full draft has been shown to the user
-and explicitly confirmed.
+and `save` should be called only after the parent agent has reviewed the draft.
+For non-compression handoff, that review also requires explicit user
+confirmation.
 
 Resuming work is separate from saving a handoff. The generated prompt now tells
 the next agent to read the saved document, give a 3-5 bullet recovery preview,
@@ -62,7 +64,7 @@ and ask whether to continue before executing `下一步`.
 
 ## CLI
 
-The bundled script at `scripts/handoff.sh` can create drafts, save confirmed
+The bundled script at `scripts/handoff.sh` can create drafts, save reviewed
 handoffs, list them, show them, preview them for recovery, edit them, and
 generate the first message for the next conversation.
 
@@ -76,7 +78,7 @@ generate the first message for the next conversation.
   --files "src/auth/jwt.ts:42：核心验证逻辑" \
   --next "实现 refresh token 端点" > draft.md
 
-# 2) Review draft.md with the user, revise if needed, then save the confirmed version
+# 2) Parent agent reviews draft.md, revises if needed, then saves it
 ./scripts/handoff.sh save -f draft.md
 
 # 3) Preview the saved handoff before resuming work
@@ -95,8 +97,8 @@ generate the first message for the next conversation.
 Defaults:
 
 - Draft output: stdout
-- Handoff path: `.handoffs/{Handoff_ID}.md`
-- Index path: `.handoffs/INDEX.md`
+- Handoff path: `~/.handoffs/{Handoff_ID}.md`
+- Index path: `~/.handoffs/INDEX.md`
 - Handoff ID format: `HO-YYYYMMDD-HHMM-xxxxxxxx`
 - Override directory: `--dir` or `HANDOFF_DIR`
 
